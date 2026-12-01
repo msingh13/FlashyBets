@@ -18,6 +18,8 @@ on:
     workflows: ['Update predictions and publish FlashyBets']
     types: [completed]
   schedule:
+    - cron: '17 1 * * *'
+      timezone: America/Toronto
     # 02:00 results, 02:30 pending-result retry, 02:42 prewarm, 03:00 plays.
     - cron: '0 2,3 * * *'
       timezone: America/Toronto
@@ -53,12 +55,14 @@ jobs:
       skip_if_fresh: true
     secrets: inherit
   discord:
-    needs: [freshness, refresh-data]
+    needs: freshness
     if: always() && needs.freshness.result == 'success'
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main
       - uses: actions/checkout@v4
         with:
           ref: model-data
@@ -85,6 +89,7 @@ jobs:
         continue-on-error: true
         working-directory: backend
         env:
+          MORNING_WINDOW: ${{ github.event_name != 'workflow_dispatch' && 'true' || 'false' }}
           CORRECT_RECAP: ${{ inputs.correct_recap || 'false' }}
           REPLACE_POSTS: ${{ inputs.replace_posts || 'false' }}
           POST_NOW: ${{ inputs.post_now || 'false' }}
@@ -92,7 +97,7 @@ jobs:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           PUBLISH_DIR: ../model-snapshot/data
           DISCORD_STATE: ${{ runner.temp }}/discord-ai-state/ai-play-tracker.json
-        run: python discord_publish.py
+        run: python discord_window.py
       - name: Preserve fresh AI series
         if: always()
         run: |
