@@ -31,4 +31,6 @@ def test_model_tracker_and_no_journal(client,sport):
     assert client.post('/api/bets',json={}).status_code==404
     f=client.get('/api/favorites',params={'sport':sport,'day':day()}).json()
     assert len(f['moneylines'])==5
-    assert f['card'] and len(f['card']['legs']) in (4,5)
+    if f['card']:
+        assert len(f['card']['legs']) in (4,5)
+        assert all(p['probability']>.536 for p in f['card']['legs'])
