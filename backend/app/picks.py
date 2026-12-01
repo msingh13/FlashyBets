@@ -90,12 +90,15 @@ def favorites(sport,day,mode,path=None):
         if not r and store.instant(g['start'])>store.instant(store.now()) and store.key(g) in blocked:continue
         for kind,target in ([('ml',ml),('total',totals),('btts',btts)] if sport in SOCCER else [('ml',ml),('total',totals)]):
             p=chosen(g,kind)
-            if kind=='ml' and not r and not ml_price_allowed(p):continue
+            if kind=='ml' and not r and (p['probability']<=.536 or not ml_price_allowed(p)):continue
             if r:p['outcome']=store.outcome('soccer_'+p['side'] if sport in SOCCER and p['side'] in ('home','away') else p['side'],r['home_score'],r['away_score'],p['line'])
             target.append(p)
     ml.sort(key=lambda x:-x['probability']);totals.sort(key=lambda x:-x['conditional'])
     cards=settled_cards(sport,mode,path)
     for card in cards:
         if any(p['game_key'] in blocked for p in card['legs']):card['current_warning']='Some frozen selections are now withheld from current guidance. This historical card is preserved for honest scoring.'
-    return {'moneylines':ml[:5],'totals':totals[:5],'btts':sorted(btts,key=lambda x:-x['probability'])[:5],'card':next((c for c in cards if c['day']==day),None),
+    current_card=next((c for c in cards if c['day']==day),None)
+    if current_card and any(store.instant(p['start'])>store.instant(store.now()) and not ml_price_allowed(p) for p in current_card['legs']):
+        current_card=None
+    return {'moneylines':ml[:5],'totals':totals[:5],'btts':sorted(btts,key=lambda x:-x['probability'])[:5],'card':current_card,
         'reason':'At least four recorded pregame ML favorites above 53.6% win probability with a known price of −500 or better are needed to create a card.'}

@@ -25,11 +25,22 @@ async def settle_pending(sport,path=None):
     import httpx
     from . import store
     from .providers import BASE,PATHS
-    if sport not in PATHS:return 0
     with store.connect(path) as c:
         rows=c.execute('SELECT payload FROM forecasts WHERE sport=? AND mode=\'live\' AND result IS NULL',(sport,)).fetchall()
     games=[json.loads(r['payload']) for r in rows]
     games=[g for g in games if store.instant(g['start'])<datetime.now(timezone.utc)]
+    from .sports import SOCCER
+    if sport in SOCCER:
+        # Preserve the soccer adapter's explicit 90-minute/extra-time safeguards.
+        from .providers import live_games,localday
+        recovered=0
+        for day in sorted({localday(g['start']) for g in games}):
+            for final in await live_games(sport,day):
+                if final.get('state')=='post':
+                    store.settle(final,path)
+                    recovered+=1
+        return recovered
+    if sport not in PATHS:return 0
     semaphore=asyncio.Semaphore(6)
     async with httpx.AsyncClient(timeout=20) as client:
         async def settle_one(g):
