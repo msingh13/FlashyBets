@@ -108,15 +108,11 @@ async def tick(mode=None,path=None):
     for sport in MODELS:
         try:
             if mode == 'live':
-                win_probability.audit(sport, today(), path)
+                from .results import settle_pending
+                await settle_pending(sport,path)
+                learning.audit(sport,today(),path)
+                win_probability.audit(sport,today(),path)
             await board(sport,today(),mode,force=True,path=path)
-            # Settle outstanding games on their original dates; never manufacture missed forecasts.
-            with store.connect(path) as c:
-                days={store.instant(r['start']).astimezone(ZoneInfo('America/Toronto')).date().isoformat() for r in c.execute(
-                  'SELECT start FROM forecasts WHERE sport=? AND mode=? AND result IS NULL',(sport,mode))}
-            for d in sorted(days):
-                if d<today():await board(sport,d,mode,force=True,path=path)
-            if mode=='live':learning.audit(sport,today(),path)
             with store.connect(path) as c:c.execute('INSERT OR REPLACE INTO updates VALUES(?,?,NULL)',(sport,store.now()))
         except Exception:
             if mode=='live':learning.audit(sport,today(),path)

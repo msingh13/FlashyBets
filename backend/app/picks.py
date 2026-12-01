@@ -3,11 +3,7 @@ from .sports import SOCCER
 import json,math
 from . import store
 
-def ml_price_allowed(pick):
-    price = pick.get('odds')
-    if price is None:
-        price = pick.get('reference_odds')
-    return price is None or float(price) >= -900
+from .selection_rules import ml_price_allowed
 
 def withheld_keys(path=None):
     # Latest live review gates current recommendations without editing old records.
@@ -52,7 +48,7 @@ def build(sport,day,mode,path=None,at=None):
         if store.instant(g['start']).astimezone(ZoneInfo('America/Toronto')).date().isoformat()!=day or store.instant(g['start'])<=store.instant(at):continue
         if store.key(g) in blocked:continue
         pick=chosen(g,'ml')
-        if pick['conditional']>=.52 and ml_price_allowed(pick):candidates.append(pick)
+        if pick['probability']>.536 and ml_price_allowed(pick):candidates.append(pick)
     legs=sorted(candidates,key=lambda x:(-x['probability'],x['start'],x['game_key']))[:5]
     if len(legs)<4:return None
     card={'key':card_key,'day':day,'sport':sport,'mode':mode,'created':at,'legs':legs,'experimental':not all(x['context_ready'] for x in legs),
@@ -102,4 +98,4 @@ def favorites(sport,day,mode,path=None):
     for card in cards:
         if any(p['game_key'] in blocked for p in card['legs']):card['current_warning']='Some frozen selections are now withheld from current guidance. This historical card is preserved for honest scoring.'
     return {'moneylines':ml[:5],'totals':totals[:5],'btts':sorted(btts,key=lambda x:-x['probability'])[:5],'card':next((c for c in cards if c['day']==day),None),
-        'reason':'At least four recorded pregame ML favorites above 52% conditional probability are needed to create a card.'}
+        'reason':'At least four recorded pregame ML favorites above 53.6% win probability with a known price of −500 or better are needed to create a card.'}
