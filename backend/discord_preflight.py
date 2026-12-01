@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 BASE='https://raw.githubusercontent.com/msingh13/FlashyBets/'
 def needs_refresh(state,feed,now,force=False):
     local=now.astimezone(ZoneInfo('America/Toronto'))
-    warmup=local.hour==2 and local.minute>=42
+    warmup=(local.hour==1 and local.minute>=15) or (local.hour==2 and local.minute>=42)
     day = local.date().isoformat()
     sent = 'slip:' + day in state.get('sent', {})
     saved = state.get('slates', {}).get(day)
@@ -15,7 +15,7 @@ def needs_refresh(state,feed,now,force=False):
         return False
     try:age=(now-datetime.fromisoformat(feed['updated'].replace('Z','+00:00'))).total_seconds()
     except (KeyError,ValueError,TypeError):return True
-    seconds_to_plays=(60-local.minute)*60-local.second if warmup else 0
+    seconds_to_plays=max(0, (3*60-local.hour*60-local.minute)*60-local.second) if warmup else 0
     return not (0<=age and age+seconds_to_plays<7200)
 if __name__=='__main__':
     def get(path):

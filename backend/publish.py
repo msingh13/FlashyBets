@@ -51,7 +51,19 @@ async def publish(out,state,db,scheduled=False):
                 updated=True
             except Exception:
                 print(f'{sport} {day}: pregame refresh failed; preserving previous data.')
-        if updated:save(state,db)
+        if updated:
+            from app import win_probability,spotlight
+            for sport in sorted({sport for sport,_ in targets}):
+                from app.results import settle_pending
+                await settle_pending(sport,db)
+                learning.audit(sport,current,db)
+                win_probability.audit(sport,current,db)
+                ledger=store.ledger(sport,'live',db)
+                ledger.update(cards=picks.settled_cards(sport,'live',db),learning=learning.status(sport,'live',db),validation=validation.report(sport,'live',db))
+                write(out/(sport+'-tracker.json'),ledger)
+            spotlight.build(current,'live',db)
+            write(out/'flashy-ai.json',spotlight.record('live',db))
+            save(state,db)
         return updated
     await service.tick('live',db)
     errors=[];available={s:[] for s in service.MODELS}

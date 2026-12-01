@@ -4,7 +4,7 @@ from discord_publish import fresh_state,prepare,sync
 class MorningTests(unittest.TestCase):
  def setUp(self):
   self.now=datetime(2026,10,28,7,tzinfo=timezone.utc)
-  self.legs=[{'game_key':str(i),'side':'home','home':'CLE','away':'WSH','label':'CLE ML','start':'2026-10-28T23:00Z','probability':.65,'outcome':None} for i in range(5)]
+  self.legs=[{'game_key':str(i),'side':'home','odds':-150,'home':'CLE','away':'WSH','label':'CLE ML','start':'2026-10-28T23:00Z','probability':.65,'outcome':None} for i in range(5)]
   self.feed={'updated':self.now.isoformat(),'days':[{'day':'2026-10-28','legs':self.legs}]}
  def test_six_am_plain_three_max(self):
   s=fresh_state();s['sent']['results:2026-10-28']='sent';job=prepare(s,self.feed,self.now);self.assertEqual(len(job[2]['legs']),3);self.assertEqual(job[1],'CLE ML\nCLE ML\nCLE ML');self.assertNotIn('http',job[1]);self.assertNotIn('@',job[1]);s['sent'][job[0]]='sent';self.assertIsNone(prepare(s,self.feed,self.now))
@@ -26,7 +26,7 @@ class TopListsTests(unittest.TestCase):
  def test_rank_five_and_soccer_combined(self):
   from discord_publish import top_plans
   now=datetime(2026,10,28,7,tzinfo=timezone.utc)
-  legs=[{'game_key':str(i),'side':'home','home':'CLE','away':'WSH','label':'CLE ML','start':'2026-10-28T23:00Z','probability':.5+i*.02} for i in range(8)]
+  legs=[{'game_key':str(i),'side':'home','odds':-150,'home':'CLE','away':'WSH','label':'CLE ML','start':'2026-10-28T23:00Z','probability':.5+i*.02} for i in range(8)]
   jobs=top_plans(fresh_state(),{'nba':{'moneylines':legs},'ucl':{'moneylines':legs[:3]},'epl':{'moneylines':legs[3:]}},now)
   self.assertEqual(len(jobs),2);self.assertEqual(len(jobs[0][2]['legs']),5);self.assertEqual(jobs[0][2]['legs'][0]['game_key'],'7');self.assertEqual(len(jobs[-1][2]['legs']),5)
  def test_no_fabricated_five(self):
@@ -38,7 +38,7 @@ class StyledMessagesTests(unittest.TestCase):
  def test_threshold_strict_and_style(self):
   from discord_publish import top_plans,card_message
   now=datetime(2026,10,28,7,tzinfo=timezone.utc)
-  base={'game_key':'a','side':'home','home':'CLE','away':'WSH','label':'CLE ML','start':'2026-10-28T23:00Z'}
+  base={'game_key':'a','side':'home','odds':-150,'home':'CLE','away':'WSH','label':'CLE ML','start':'2026-10-28T23:00Z'}
   picks=[dict(base,game_key=str(i),probability=p) for i,p in enumerate([.536,.535,.537,.70])]
   state=fresh_state();jobs=top_plans(state,{'nba':{'moneylines':picks}},now)
   self.assertEqual(len(jobs),1);self.assertEqual(len(jobs[0][2]['legs']),2)
@@ -173,3 +173,43 @@ class EmptyPlayRecoveryTests(unittest.TestCase):
   self.assertEqual(job[1],'BGSU ML')
   state['slates']['2026-11-10']=job[2]
   self.assertIsNone(prepare(state,feed,now))
+
+class ReliabilityPolicyTests(unittest.TestCase):
+ def test_price_cap_known_quote_and_conflicting_reference(self):
+  from discord_publish import ml_price_allowed
+  for pick in ({'odds':-501},{'reference_odds':-1000},{},{'odds':-200,'reference_odds':-1000},{'odds':float('nan')}):
+   self.assertFalse(ml_price_allowed(pick))
+  for pick in ({'odds':-500},{'reference_odds':-499},{'odds':120}):
+   self.assertTrue(ml_price_allowed(pick))
+ def test_college_summary_scores_handle_dict_values(self):
+  from discord_publish import apply_finals
+  state=fresh_state()
+  leg={'game_key':'live:ncaaf:7','side':'away','start':'2026-11-28T19:00Z'}
+  state['slates']={'2026-11-28':{'legs':[leg]}}
+  event={'id':'7','competitions':[{'status':{'type':{'completed':True}},'competitors':[
+   {'homeAway':'home','score':{'value':16}},{'homeAway':'away','score':{'value':28}}]}]}
+  apply_finals(state,'ncaaf',[event]);self.assertEqual(leg['outcome'],'win')
+ def test_morning_runner_dst_and_exit(self):
+  from discord_window import in_window
+  self.assertTrue(in_window(datetime(2026,12,1,6,17,tzinfo=timezone.utc)))
+  self.assertTrue(in_window(datetime(2026,10,28,5,17,tzinfo=timezone.utc)))
+  self.assertFalse(in_window(datetime(2026,12,1,8,20,tzinfo=timezone.utc)))
+
+class DeliveryQuoteTests(unittest.TestCase):
+ def test_current_quote_overrides_old_favorite_price(self):
+  import io
+  from unittest.mock import patch
+  from discord_publish import refresh_pick_prices,ml_price_allowed
+  pick={'game_key':'live:nba:9','side':'home','start':'2026-12-01T23:00Z','odds':-200,'reference_odds':-210}
+  body=json.dumps({'events':[{'id':'9','competitions':[{}]}]}).encode()
+  with patch('discord_publish.urlopen',return_value=io.BytesIO(body)),patch('app.market_reference.reference',return_value={'home_odds':-1200}):
+   refresh_pick_prices([pick],datetime(2026,12,1,8,tzinfo=timezone.utc),{})
+  self.assertFalse(ml_price_allowed(pick));self.assertEqual(pick['reference_odds'],-1200)
+ def test_missing_current_quote_fails_closed(self):
+  import io
+  from unittest.mock import patch
+  from discord_publish import refresh_pick_prices,ml_price_allowed
+  pick={'game_key':'live:nba:9','side':'home','start':'2026-12-01T23:00Z','odds':-200}
+  with patch('discord_publish.urlopen',return_value=io.BytesIO(b'{"events":[]}')):
+   refresh_pick_prices([pick],datetime(2026,12,1,8,tzinfo=timezone.utc),{})
+  self.assertFalse(ml_price_allowed(pick))

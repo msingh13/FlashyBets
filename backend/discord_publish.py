@@ -13,12 +13,7 @@ def read(path,default):
     try:return json.loads(path.read_text())
     except FileNotFoundError:return default
 def fresh_state():return {'version':3,'slates':{},'sent':{},'record':{'wins':0,'losses':0,'pushes':0,'pending':0}}
-def ml_price_allowed(p):
-    """The -900 boundary is inclusive; absent prices are not fabricated."""
-    price = p.get('odds')
-    if price is None:
-        price = p.get('reference_odds')
-    return price is None or float(price) >= -900
+from app.selection_rules import ml_price_allowed
 
 def label(p):
     name=p['label'].replace('**','').strip()
@@ -220,17 +215,8 @@ def send(url,content):
     raise RuntimeError('Discord rate limit persisted')
 SCOREBOARDS={'nhl':('hockey','nhl'),'nba':('basketball','nba'),'nfl':('football','nfl'),'ncaaf':('football','college-football')}
 def apply_finals(state,sport,events):
-    finals={}
-    for e in events:
-        for comp in e.get('competitions',[]):
-            status=comp.get('status',e.get('status',{})).get('type',{})
-            if not status.get('completed'):continue
-            teams={c['homeAway']:c for c in comp.get('competitors',[]) if c.get('homeAway') in ('home','away')}
-            if len(teams)!=2:continue
-            try:h=int(teams['home']['score']);a=int(teams['away']['score'])
-            except (ValueError,KeyError,TypeError):continue
-            if sport=='nhl' and h==a:continue
-            finals[str(e['id'])]=(h,a)
+    from app.results import final_scores
+    finals={str(e['id']): result for e in events if (result := final_scores(e)) is not None}
     slates = list(state.get('top_slates', {}).values()) + list(state['slates'].values())
     for slate in slates:
         for p in slate['legs']:
@@ -260,11 +246,50 @@ def refresh_finals(state):
     for sport,(category,league) in SCOREBOARDS.items():
         days={v['day'] for v in slates if any(pick_sport(p)==sport and p.get('outcome') is None for p in v['legs'])}
         for day in sorted(days):
-            url=f"https://site.api.espn.com/apis/site/v2/sports/{category}/{league}/scoreboard?dates={day.replace('-','')}&limit=1000"
+            url=f"https://site.api.espn.com/apis/site/v2/sports/{category}/{league}/scoreboard?dates={day.replace('-','')}&limit=1000" + ('&groups=80' if sport=='ncaaf' else '')
             try:
                 with urlopen(url,timeout=20) as r:data=json.load(r)
                 apply_finals(state,sport,data.get('events',[]))
             except (HTTPError,URLError,TimeoutError,ValueError):print(f'{sport}: final scoreboard unavailable; preserving pending status')
+        # Some college games are omitted from default/top-25 scoreboards.
+        missing={str(p.get('id',p['game_key'].rsplit(':',1)[-1])) for v in slates for p in v['legs']
+                 if pick_sport(p)==sport and p.get('outcome') is None and instant(p['start'])<datetime.now(timezone.utc)}
+        for event_id in sorted(missing):
+            try:
+                with urlopen(f"https://site.api.espn.com/apis/site/v2/sports/{category}/{league}/summary?event={event_id}",timeout=15) as r:
+                    header=json.load(r).get('header',{})
+                apply_finals(state,sport,[dict(header,id=event_id)])
+            except (HTTPError,URLError,TimeoutError,ValueError):
+                print(f'{sport}: individual final unavailable; preserving pending status')
+
+def refresh_pick_prices(legs,now,cache):
+    """Recheck public book references at delivery; missing quotes cannot pass the cap."""
+    from app.market_reference import reference
+    day=now.astimezone(TORONTO).date().strftime('%Y%m%d')
+    paths={**SCOREBOARDS, **{s:('soccer',league) for s,league in zip(SOCCER,('uefa.champions','eng.1','esp.1','fra.1','ger.1','ita.1'))}}
+    for pick in legs:
+        if pick['side'] not in ('home','away','draw') or pick.get('outcome') or instant(pick['start'])<=now:continue
+        sport=pick_sport(pick)
+        if sport not in cache:
+            cache[sport]={}
+            if sport in paths:
+                category,league=paths[sport]
+                url=f'https://site.api.espn.com/apis/site/v2/sports/{category}/{league}/scoreboard?dates={day}&limit=1000'
+                if sport=='ncaaf':url+='&groups=80'
+                try:
+                    with urlopen(url,timeout=15) as response:data=json.load(response)
+                    for event in data.get('events',[]):
+                        for comp in event.get('competitions',[]):
+                            ref=reference(comp,now.isoformat(),sport in SOCCER)
+                            if ref:cache[sport][str(event['id'])]=ref
+                except (HTTPError,URLError,TimeoutError,ValueError):
+                    print(f'{sport}: current prices unavailable; no unpriced moneylines sent')
+        event_id=str(pick.get('id') or pick['game_key'].rsplit(':',1)[-1]).removeprefix('espn-')
+        quote=cache[sport].get(event_id,{})
+        pick['odds']=None
+        pick['reference_odds']=quote.get(pick['side']+'_odds')
+        pick['reference_checked']=now.isoformat()
+
 
 def load_feed(relative):
     root=os.getenv('PUBLISH_DIR')
@@ -316,8 +341,8 @@ def pregame_alerts(state, now):
                 price = market.get('odds')
             if price is None:
                 price = reference.get(side + '_odds')
-            if price is not None and price < -900:
-                reasons['price'] = f'Book reference {price:+g} is past the −900 cutoff.'
+            if price is not None and price < -500:
+                reasons['price'] = f'Book reference {price:+g} is past the −500 cutoff.'
             for kind, detail in reasons.items():
                 key = prefix + kind
                 if key not in state['sent']:
@@ -360,8 +385,12 @@ def main():
         else:
             print('Pending results; recap deferred until 02:30 Toronto time.')
     stale=False
+    price_cache={}
     if local.hour>=3 or force:
         try:
+            if 'slip:'+local.date().isoformat() not in state['sent']:
+                for card in feed.get('days',[]):
+                    if card.get('day')==local.date().isoformat():refresh_pick_prices(card.get('legs',[]),now,price_cache)
             job=_prepare_exact(state,feed,now,True)
             if job:
                 jobs.append(job)
@@ -375,6 +404,9 @@ def main():
             for sport in ('nba','nhl','nfl','ncaaf')+SOCCER:
                 try:feeds[sport]=load_feed(f'{sport}/{day}-favorites.json')
                 except (HTTPError,URLError,TimeoutError,ValueError):print(f'{sport}: favorites unavailable; no fabricated selections')
+            for sport,choices in feeds.items():
+                for pick in choices.get('moneylines',[]):pick.setdefault('sport',sport)
+                refresh_pick_prices(choices.get('moneylines',[]),now,price_cache)
             jobs+=top_plans(state,feeds,now,force,os.getenv('FOOTBALL_LEAGUE',''))
     # Refresh status belongs in Actions logs, not the public channel. A stale
     # snapshot can occur after today's messages were already delivered. Keep
